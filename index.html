@@ -44,6 +44,10 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 #qrCode{min-width:166px;min-height:166px;display:grid;place-items:center}
 @media(max-width:991px){.sidebar{transform:translateX(-100%);transition:.25s}.sidebar.show{transform:translateX(0)}.main{margin-left:0;padding:16px}.topbar{gap:10px}.topbar h4{font-size:1.15rem}}
 </style>
+
+<style>
+#portalLogin{position:fixed;inset:0;z-index:99999;background:linear-gradient(135deg,#0b1e35,#173d63);display:none;align-items:center;justify-content:center;padding:20px}#portalLogin .login-card{background:#fff;border-radius:18px;padding:30px;width:100%;max-width:420px;box-shadow:0 20px 60px #0004}#portalLogin h3{color:#102b49;font-weight:800}#portalLogin .form-control{padding:12px}#loginError{display:none}
+</style>
 </head>
 <body>
 <aside class="sidebar" id="sidebar">
@@ -98,7 +102,7 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 
  <section class="page" id="mine"><div class="cardx p-3"><div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><h5 class="section-title mb-0">Semua Pengajuan</h5><input class="form-control" style="max-width:260px" id="requestFilter" placeholder="Cari nama, NIK atau jenis..." oninput="renderRequests(this.value)"></div><div class="table-responsive"><table class="table"><thead><tr><th>Nama/NIK</th><th>Departemen</th><th>Jenis</th><th>Tanggal</th><th>Jam</th><th>Status</th><th>Detail</th></tr></thead><tbody id="requestTable"></tbody></table></div></div></section>
 
- <section class="page" id="approval"><div class="cardx p-3"><h5 class="section-title mb-3">Approval Atasan</h5><div class="alert alert-info py-2 small">Simulasi approval: Approve atau Reject pengajuan pending.</div><div class="table-responsive"><table class="table"><thead><tr><th>Karyawan</th><th>Jenis</th><th>Tanggal</th><th>Alasan</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="approvalTable"></tbody></table></div></div></section>
+ <section class="page" id="approval"><div class="cardx p-3"><h5 class="section-title mb-3">Approval Atasan</h5><div class="alert alert-info py-2 small">Simulasi approval: Approve atau Reject pengajuan pending.</div><div class="table-responsive"><table class="table"><thead><tr><th>Karyawan</th><th>Departemen</th><th>Jenis</th><th>Tanggal</th><th>Tahap</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="approvalTable"></tbody></table></div></div></section>
 
  <section class="page" id="security"><div class="cardx p-3"><div class="d-flex flex-wrap justify-content-between gap-2 align-items-center mb-3"><div><h5 class="section-title mb-1">Security Dashboard</h5><small class="text-secondary">Daftar izin yang disetujui</small></div><input class="form-control" style="max-width:240px" type="date" id="securityDate" onchange="renderSecurity()"></div><div class="table-responsive"><table class="table"><thead><tr><th>Nama</th><th>NIK</th><th>Departemen</th><th>Jenis</th><th>Tanggal</th><th>Jam</th><th>Approval</th><th>Detail</th></tr></thead><tbody id="securityTable"></tbody></table></div></div></section>
 
@@ -116,6 +120,7 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
@@ -139,10 +144,11 @@ const firebaseConfig={
  messagingSenderId:"81957871790",
  appId:"1:81957871790:web:8dbc972bd83f3c7b9f8d3f"
 };
-let firebaseReady=false,receivingCloudData=false,db=null;
+let firebaseReady=false,receivingCloudData=false,db=null,auth=null,currentUser=null,currentProfile=null;
 try{
  if(window.firebase&&firebase.apps.length===0)firebase.initializeApp(firebaseConfig);
  db=firebase.firestore();
+ auth=firebase.auth();
  firebaseReady=true;
  document.getElementById('cloudStatus').textContent='Firebase aktif';
 }catch(err){console.warn('Firebase tidak tersedia:',err);document.getElementById('cloudStatus').textContent='Mode lokal';}
@@ -209,8 +215,8 @@ document.getElementById('permissionForm').addEventListener('submit',e=>{
  e.preventDefault();
  const emp=employees.find(x=>String(x.id)===employeeInput.dataset.empId)||findEmp(employeeInput.value);
  if(!emp){alert('Pilih karyawan dari daftar hasil pencarian terlebih dahulu.');employeeInput.focus();return}
- const req={id:Date.now().toString()+Math.random().toString(36).slice(2,7),name:emp.name,nik:emp.nik,dept:emp.dept,type:document.getElementById('permitType').value,date:document.getElementById('permitDate').value,time:document.getElementById('permitTime').value,reason:document.getElementById('reason').value.trim(),status:'Pending',createdAt:new Date().toISOString()};
- requests.unshift(req);save();renderAll();e.target.reset();clearEmployee();document.getElementById('permitDate').value=today;alert('Pengajuan berhasil dikirim. Status: Pending.');
+ const req={id:Date.now().toString()+Math.random().toString(36).slice(2,7),name:emp.name,nik:emp.nik,dept:emp.dept,type:document.getElementById('permitType').value,date:document.getElementById('permitDate').value,time:document.getElementById('permitTime').value,reason:document.getElementById('reason').value.trim(),status:'Pending Leader',createdAt:new Date().toISOString()};
+ requests.unshift(req);save();renderAll();e.target.reset();clearEmployee();document.getElementById('permitDate').value=today;alert('Pengajuan berhasil dikirim dan menunggu persetujuan Leader.');
  if(new URLSearchParams(location.search).get('form')==='1')window.scrollTo({top:0,behavior:'smooth'});
 });
 
@@ -267,15 +273,17 @@ function importExcel(input){
 function exportExcel(){if(!employees.length){alert('Belum ada data karyawan.');return}const data=employees.map(e=>({NIK:e.nik,NAME:e.name,DEPT:e.dept,STATUS:e.status||'Aktif'}));const ws=XLSX.utils.json_to_sheet(data);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Employee');XLSX.writeFile(wb,'Master_Employee.xlsx')}
 function statusBadge(s){return `<span class="badge-soft ${s==='Approved'?'approved':s==='Rejected'?'rejected':'pending'}">${escapeHtml(s||'Pending')}</span>`}
 function renderRequests(q=''){
- q=clean(q).toLowerCase();const list=requests.filter(r=>`${r.name} ${r.nik} ${r.type} ${r.dept}`.toLowerCase().includes(q));
+ q=clean(q).toLowerCase();const list=requests.filter(r=>(!currentProfile||currentProfile.role==='admin'||(currentProfile.role==='leader'&&(currentProfile.departments||[]).includes(r.dept))||(isHrgaApprover()&&(currentProfile.departments||[]).includes(r.dept)))&&`${r.name} ${r.nik} ${r.type} ${r.dept}`.toLowerCase().includes(q));
  document.getElementById('requestTable').innerHTML=list.map(r=>`<tr><td><b>${escapeHtml(r.name)}</b><br><small class="text-secondary">${escapeHtml(r.nik)}</small></td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.time||'-')}</td><td>${statusBadge(r.status)}</td><td><button class="btn btn-sm btn-light" onclick="showDetail('${escapeHtml(r.id)}')"><i class="bi bi-eye"></i></button></td></tr>`).join('')||'<tr><td colspan="7" class="empty">Belum ada pengajuan.</td></tr>';
 }
+function isHrgaApprover(){return !!currentProfile && (currentProfile.role==='hrga' || (currentProfile.role==='leader' && (currentProfile.departments||[]).includes('HRGA')));}
+function canApproveDepartment(dept){return !!currentProfile && currentProfile.role==='leader' && (currentProfile.departments||[]).includes(dept);}
 function renderApproval(){
- const list=requests.filter(r=>r.status==='Pending');
- document.getElementById('approvalTable').innerHTML=list.map(r=>`<tr><td><b>${escapeHtml(r.name)}</b><br><small>${escapeHtml(r.nik)}</small></td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)} ${escapeHtml(r.time||'')}</td><td>${escapeHtml(r.reason)}</td><td>${statusBadge(r.status)}</td><td><button class="btn btn-sm btn-success me-1" onclick="approve('${escapeHtml(r.id)}')">Approve</button><button class="btn btn-sm btn-outline-danger" onclick="reject('${escapeHtml(r.id)}')">Reject</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">Tidak ada pengajuan pending.</td></tr>';
+ const list=requests.filter(r=>{if(!currentProfile)return false;if(currentProfile.role==='admin')return ['Pending Leader','Pending HRGA','Pending'].includes(r.status);if(isHrgaApprover())return r.status==='Pending HRGA' || (r.status==='Pending Leader' && canApproveDepartment(r.dept));if(currentProfile.role==='leader')return (r.status==='Pending Leader'||r.status==='Pending')&&canApproveDepartment(r.dept);return false;});
+ document.getElementById('approvalTable').innerHTML=list.map(r=>{const stage=(r.status==='Pending HRGA'?'Approval HRGA':'Approval Leader');return `<tr><td><b>${escapeHtml(r.name)}</b><br><small>${escapeHtml(r.nik)}</small></td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)} ${escapeHtml(r.time||'')}</td><td>${escapeHtml(stage)}</td><td>${statusBadge(r.status)}</td><td><button class="btn btn-sm btn-success me-1" onclick="approve('${escapeHtml(r.id)}')">Approve</button><button class="btn btn-sm btn-outline-danger" onclick="reject('${escapeHtml(r.id)}')">Reject</button></td></tr>`}).join('')||'<tr><td colspan="7" class="empty">Tidak ada pengajuan yang menunggu persetujuan Anda.</td></tr>';
 }
-function approve(id){const r=requests.find(x=>String(x.id)===String(id));if(!r)return;if(confirm(`Approve pengajuan ${r.name}?`)){r.status='Approved';r.approver='Supervisor';r.approvedAt=new Date().toISOString();save();renderAll()}}
-function reject(id){const r=requests.find(x=>String(x.id)===String(id));if(!r)return;const note=prompt('Catatan/alasan reject:');if(note===null)return;r.status='Rejected';r.approver='Supervisor';r.approvedAt=new Date().toISOString();r.rejectNote=note;save();renderAll()}
+function approve(id){const r=requests.find(x=>String(x.id)===String(id));if(!r||!currentProfile)return;const name=currentProfile.name||currentUser.email; if(r.status==='Pending Leader'||r.status==='Pending'){if(currentProfile.role!=='admin'&&!canApproveDepartment(r.dept))return alert('Anda tidak memiliki akses untuk menyetujui departemen ini.');if(!confirm(`Setujui pengajuan ${r.name} sebagai Leader dan teruskan ke HRGA?`))return;r.status='Pending HRGA';r.leaderApprover=name;r.leaderApprovedAt=new Date().toISOString();}else if(r.status==='Pending HRGA'){if(currentProfile.role!=='admin'&&!isHrgaApprover())return alert('Hanya HRGA yang dapat melakukan approval akhir.');if(!confirm(`Setujui pengajuan ${r.name} sebagai approval akhir HRGA?`))return;r.status='Approved';r.hrgaApprover=name;r.hrgaApprovedAt=new Date().toISOString();r.approver=name;r.approvedAt=r.hrgaApprovedAt;}else return;save();renderAll();}
+function reject(id){const r=requests.find(x=>String(x.id)===String(id));if(!r||!currentProfile)return;const leaderStage=r.status==='Pending Leader'||r.status==='Pending';if(leaderStage&&currentProfile.role!=='admin'&&!canApproveDepartment(r.dept))return alert('Anda tidak memiliki akses untuk menolak pengajuan departemen ini.');if(r.status==='Pending HRGA'&&currentProfile.role!=='admin'&&!isHrgaApprover())return alert('Hanya HRGA yang dapat memproses tahap ini.');if(!leaderStage&&r.status!=='Pending HRGA')return;const note=prompt('Masukkan alasan penolakan:');if(note===null)return;if(!note.trim())return alert('Alasan penolakan wajib diisi.');r.status='Rejected';r.rejectNote=note.trim();r.rejectedBy=currentProfile.name||currentUser.email;r.rejectedAt=new Date().toISOString();r.rejectedStage=leaderStage?'Leader':'HRGA';save();renderAll();}
 function renderSecurity(){const date=document.getElementById('securityDate').value,list=requests.filter(r=>r.status==='Approved'&&(!date||r.date===date));document.getElementById('securityTable').innerHTML=list.map(r=>`<tr><td class="fw-semibold">${escapeHtml(r.name)}</td><td>${escapeHtml(r.nik)}</td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.time||'-')}</td><td><span class="badge-soft approved">Approved</span><br><small class="text-secondary">${escapeHtml(r.approver||'')}</small></td><td><button class="btn btn-sm btn-light" onclick="showDetail('${escapeHtml(r.id)}')"><i class="bi bi-eye"></i></button></td></tr>`).join('')||'<tr><td colspan="8" class="empty">Tidak ada izin approved pada tanggal tersebut.</td></tr>'}
 function showDetail(id){
  const r=requests.find(x=>String(x.id)===String(id));if(!r)return;
@@ -288,7 +296,7 @@ function renderAll(){
  renderEmployees();renderRequests(document.getElementById('requestFilter')?.value||'');renderApproval();renderSecurity();renderReport();
  document.getElementById('statEmployees').textContent=employees.filter(e=>e.status!=='Nonaktif').length;
  document.getElementById('statToday').textContent=requests.filter(r=>r.date===today).length;
- document.getElementById('statPending').textContent=requests.filter(r=>r.status==='Pending').length;
+ document.getElementById('statPending').textContent=requests.filter(r=>r.status==='Pending Leader'||r.status==='Pending HRGA'||r.status==='Pending').length;
  document.getElementById('statApproved').textContent=requests.filter(r=>r.status==='Approved').length;
  document.getElementById('recentTable').innerHTML=requests.slice(0,5).map(r=>`<tr><td><b>${escapeHtml(r.name)}</b><br><small>${escapeHtml(r.dept)}</small></td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)}</td><td>${statusBadge(r.status)}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Belum ada pengajuan.</td></tr>';
 }
@@ -304,5 +312,7 @@ if(new URLSearchParams(location.search).get('form')==='1'){
  document.getElementById('pageTitle').textContent='Form Pengajuan Izin';
 }
 </script>
+
+<div id="portalLogin"><div class="login-card"><div class="text-center mb-4"><h3>TRID Permission Portal</h3><p class="text-secondary mb-0">Silakan login menggunakan akun perusahaan</p></div><form id="portalLoginForm"><div class="mb-3"><label class="form-label">Email</label><input class="form-control" type="email" id="portalEmail" autocomplete="username" required></div><div class="mb-3"><label class="form-label">Password</label><input class="form-control" type="password" id="portalPassword" autocomplete="current-password" required></div><div id="loginError" class="alert alert-danger py-2 small"></div><button class="btn btn-primary w-100 py-2" type="submit" id="portalLoginButton">Login</button></form></div></div>
 </body>
 </html>
