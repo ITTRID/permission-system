@@ -117,6 +117,8 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 <div class="modal fade" id="employeeModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><form id="employeeForm"><div class="modal-header"><h5 class="modal-title" id="employeeModalTitle">Tambah Karyawan</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body"><input type="hidden" id="editId"><div class="mb-3"><label class="form-label">NIK *</label><input class="form-control" id="empNik" required></div><div class="mb-3"><label class="form-label">Nama *</label><input class="form-control" id="empName" required></div><div class="mb-3"><label class="form-label">Departemen *</label><input class="form-control" id="empDept" required placeholder="Contoh: IT"></div><div class="mb-3"><label class="form-label">Status</label><select class="form-select" id="empStatus"><option>Aktif</option><option>Nonaktif</option></select></div></div><div class="modal-footer"><button class="btn btn-light" type="button" data-bs-dismiss="modal">Batal</button><button class="btn btn-primary" type="submit">Simpan</button></div></form></div></div></div>
 <div class="modal fade" id="detailModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">Detail Pengajuan</h5><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body" id="detailContent"></div></div></div></div>
 
+<div id="portalLogin"><div class="login-card"><div class="text-center mb-4"><h3>TRID Permission Portal</h3><p class="text-secondary mb-0">Silakan login menggunakan akun perusahaan</p></div><form id="portalLoginForm"><div class="mb-3"><label class="form-label">Email</label><input class="form-control" type="email" id="portalEmail" autocomplete="username" required></div><div class="mb-3"><label class="form-label">Password</label><input class="form-control" type="password" id="portalPassword" autocomplete="current-password" required></div><div id="loginError" class="alert alert-danger py-2 small"></div><button class="btn btn-primary w-100 py-2" type="submit" id="portalLoginButton">Login</button></form></div></div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -167,15 +169,18 @@ function save(){
   syncCollection(requestsCollection,requests).catch(e=>console.error('Sync requests:',e));
  }
 }
+let unsubscribeEmployees=null, unsubscribeRequests=null;
 function startFirebaseRealtime(){
- if(!firebaseReady)return;
+ if(!firebaseReady || !employeesCollection || !requestsCollection)return;
+ if(unsubscribeEmployees){unsubscribeEmployees();unsubscribeEmployees=null;}
+ if(unsubscribeRequests){unsubscribeRequests();unsubscribeRequests=null;}
  let firstEmp=true,firstReq=true;
- employeesCollection.onSnapshot(snapshot=>{
+ unsubscribeEmployees=employeesCollection.onSnapshot(snapshot=>{
   const cloud=snapshot.docs.map(doc=>({id:doc.id,...doc.data()}));
   if(firstEmp&&snapshot.empty&&employees.length){firstEmp=false;syncCollection(employeesCollection,employees).catch(console.error);return}
   firstEmp=false;receivingCloudData=true;employees=cloud;localStorage.setItem(STORAGE_EMP,JSON.stringify(employees));renderAll();receivingCloudData=false;
  },err=>{console.error('Firestore employees listener:',err);document.getElementById('cloudStatus').textContent='Firestore: '+(err.code||err.message||'error')});
- requestsCollection.onSnapshot(snapshot=>{
+ unsubscribeRequests=requestsCollection.onSnapshot(snapshot=>{
   const cloud=snapshot.docs.map(doc=>({id:doc.id,...doc.data()}));
   if(firstReq&&snapshot.empty&&requests.length){firstReq=false;syncCollection(requestsCollection,requests).catch(console.error);return}
   firstReq=false;receivingCloudData=true;requests=cloud;localStorage.setItem(STORAGE_REQ,JSON.stringify(requests));renderAll();receivingCloudData=false;
@@ -302,7 +307,7 @@ function renderAll(){
 }
 const FORM_URL=location.origin+location.pathname+'?form=1';
 function copyFormLink(){if(navigator.clipboard){navigator.clipboard.writeText(FORM_URL).then(()=>alert('Link form berhasil disalin!')).catch(()=>prompt('Copy link form:',FORM_URL))}else prompt('Copy link form:',FORM_URL)}
-function makePortalQr(){const target=document.getElementById('qrCode');if(target&&window.QRCode){target.innerHTML='';new QRCode(target,{text:FORM_URL,width:150,height:150,colorDark:'#10233f',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.H});document.getElementById('directFormUrl').textContent=FORM_URL}}
+function makePortalQr(){const target=document.getElementById('qrCode');const urlEl=document.getElementById('directFormUrl');if(urlEl)urlEl.textContent=FORM_URL;if(target&&window.QRCode){target.innerHTML='';new QRCode(target,{text:FORM_URL,width:150,height:150,colorDark:'#10233f',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.H});}else if(target){target.textContent='QR Code tidak dapat dimuat. Gunakan link form.';}}
 makePortalQr();
 const PUBLIC_FORM_MODE=new URLSearchParams(location.search).get('form')==='1';
 if(PUBLIC_FORM_MODE){
@@ -364,6 +369,9 @@ else{
    const profileSnap=await db.collection('users').doc(user.uid).get();
    if(!profileSnap.exists){await auth.signOut();showPortalLogin('Akun berhasil login, tetapi profil Firestore belum dibuat. Buat dokumen users dengan Document ID = UID akun Authentication.');return;}
    currentProfile=profileSnap.data();
+   const allowedRoles=['admin','leader','hrga','security'];
+   if(!allowedRoles.includes(String(currentProfile.role||'').toLowerCase())){await auth.signOut();showPortalLogin('Role akun belum diatur dengan benar. Hubungi IT Admin.');return;}
+   currentProfile.role=String(currentProfile.role).toLowerCase();
    if(currentProfile.active===false){await auth.signOut();showPortalLogin('Akun ini dinonaktifkan. Hubungi IT Admin.');return;}
    hidePortalLogin();applyPortalRole();
    document.getElementById('cloudStatus').textContent='Firebase terhubung';
@@ -373,6 +381,5 @@ else{
 }
 </script>
 
-<div id="portalLogin"><div class="login-card"><div class="text-center mb-4"><h3>TRID Permission Portal</h3><p class="text-secondary mb-0">Silakan login menggunakan akun perusahaan</p></div><form id="portalLoginForm"><div class="mb-3"><label class="form-label">Email</label><input class="form-control" type="email" id="portalEmail" autocomplete="username" required></div><div class="mb-3"><label class="form-label">Password</label><input class="form-control" type="password" id="portalPassword" autocomplete="current-password" required></div><div id="loginError" class="alert alert-danger py-2 small"></div><button class="btn btn-primary w-100 py-2" type="submit" id="portalLoginButton">Login</button></form></div></div>
 </body>
 </html>
