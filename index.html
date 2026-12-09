@@ -138,13 +138,13 @@ document.getElementById('permitDate').value=today;
 document.getElementById('securityDate').value=today;
 document.getElementById('reportMonth').value=today.slice(0,7);
 
-const firebaseConfig={
- apiKey:"AIzaSyByWBq_0Xlwz31qGp1-EH2_YCCb9_rzRq7o",
- authDomain:"trid-permission-portal.firebaseapp.com",
- projectId:"trid-permission-portal",
- storageBucket:"trid-permission-portal.firebasestorage.app",
- messagingSenderId:"81957871790",
- appId:"1:81957871790:web:8dbc972bd83f3c7b9f8d3f"
+const firebaseConfig = {
+  apiKey: "AIzaSyBWqB_0Xlwz31qGp1-EH2_YCCb9_rzRq7o",
+  authDomain: "trid-permission-portal.firebaseapp.com",
+  projectId: "trid-permission-portal",
+  storageBucket: "trid-permission-portal.firebasestorage.app",
+  messagingSenderId: "81957871790",
+  appId: "1:81957871790:web:8dbc972bd83f3c7b9f8d3f"
 };
 let firebaseReady=false,receivingCloudData=false,db=null,auth=null,currentUser=null,currentProfile=null;
 try{
