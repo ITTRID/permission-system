@@ -157,35 +157,96 @@ try{
 
 const employeesCollection=firebaseReady?db.collection('employees'):null;
 const requestsCollection=firebaseReady?db.collection('requests'):null;
-function localSave(){localStorage.setItem(STORAGE_EMP,JSON.stringify(employees));localStorage.setItem(STORAGE_REQ,JSON.stringify(requests))}
-async function syncCollection(collection,items){
- if(!firebaseReady||!collection)return;
- for(let i=0;i<items.length;i+=400){const batch=db.batch();items.slice(i,i+400).forEach(item=>batch.set(collection.doc(String(item.id)),item,{merge:true}));await batch.commit()}
+function localSave(){
+ localStorage.setItem(STORAGE_EMP,JSON.stringify(employees));
+ localStorage.setItem(STORAGE_REQ,JSON.stringify(requests));
 }
-function save(){
- localSave();
- if(firebaseReady&&!receivingCloudData){
-  syncCollection(employeesCollection,employees).catch(e=>console.error('Sync employees:',e));
-  syncCollection(requestsCollection,requests).catch(e=>console.error('Sync requests:',e));
+async function persistEmployees(){
+ if(!firebaseReady || currentProfile?.role!=='admin') throw new Error('Hanya Admin yang dapat mengelola master karyawan.');
+ const batch=db.batch();
+ employees.forEach(emp=>{
+  const cleanEmp={id:String(emp.id),nik:String(emp.nik||''),name:String(emp.name||''),dept:String(emp.dept||''),status:emp.status||'Aktif'};
+  batch.set(db.collection('employees').doc(String(emp.id)),cleanEmp,{merge:true});
+  batch.set(db.collection('public_employees').doc(String(emp.nik)),cleanEmp,{merge:true});
+ });
+ await batch.commit();
+}
+async function persistRequest(req, isCreate=false){
+ if(!firebaseReady) throw new Error('Firebase tidak tersedia.');
+ const ref=db.collection('requests').doc(String(req.id));
+ if(isCreate) await ref.set(req);
+ else {
+  const {id, ...updates}=req;
+  await ref.update(updates);
  }
 }
-let unsubscribeEmployees=null, unsubscribeRequests=null;
-function startFirebaseRealtime(){
- if(!firebaseReady || !employeesCollection || !requestsCollection)return;
- if(unsubscribeEmployees){unsubscribeEmployees();unsubscribeEmployees=null;}
- if(unsubscribeRequests){unsubscribeRequests();unsubscribeRequests=null;}
- let firstEmp=true,firstReq=true;
- unsubscribeEmployees=employeesCollection.onSnapshot(snapshot=>{
-  const cloud=snapshot.docs.map(doc=>({id:doc.id,...doc.data()}));
-  if(firstEmp&&snapshot.empty&&employees.length){firstEmp=false;syncCollection(employeesCollection,employees).catch(console.error);return}
-  firstEmp=false;receivingCloudData=true;employees=cloud;localStorage.setItem(STORAGE_EMP,JSON.stringify(employees));renderAll();receivingCloudData=false;
- },err=>{console.error('Firestore employees listener:',err);document.getElementById('cloudStatus').textContent='Firestore: '+(err.code||err.message||'error')});
- unsubscribeRequests=requestsCollection.onSnapshot(snapshot=>{
-  const cloud=snapshot.docs.map(doc=>({id:doc.id,...doc.data()}));
-  if(firstReq&&snapshot.empty&&requests.length){firstReq=false;syncCollection(requestsCollection,requests).catch(console.error);return}
-  firstReq=false;receivingCloudData=true;requests=cloud;localStorage.setItem(STORAGE_REQ,JSON.stringify(requests));renderAll();receivingCloudData=false;
- },err=>{console.error('Firestore requests listener:',err);document.getElementById('cloudStatus').textContent='Firestore: '+(err.code||err.message||'error')});
+let unsubscribeEmployees=null, unsubscribeRequests=null, unsubscribePublicEmployees=null;
+let requestUnsubscribers=[];
+let publicEmployeesSeeded=false;
+async function publishPublicEmployees(items){
+ if(!firebaseReady||currentProfile?.role!=='admin')return;
+ for(let i=0;i<items.length;i+=400){
+  const batch=db.batch();
+  items.slice(i,i+400).forEach(emp=>{
+   const data={id:String(emp.id),nik:String(emp.nik||''),name:String(emp.name||''),dept:String(emp.dept||''),status:emp.status||'Aktif'};
+   batch.set(db.collection('public_employees').doc(String(emp.nik)),data,{merge:true});
+  });
+  await batch.commit();
+ }
 }
+function startFirebaseRealtime(){
+ if(!firebaseReady)return;
+ if(unsubscribeEmployees){unsubscribeEmployees();unsubscribeEmployees=null;}
+ if(unsubscribePublicEmployees){unsubscribePublicEmployees();unsubscribePublicEmployees=null;}
+ requestUnsubscribers.forEach(fn=>fn());requestUnsubscribers=[];
+ const role=currentProfile?.role||'';
+ const isPublic=PUBLIC_FORM_MODE;
+ if(!isPublic)requests=[];
+ const empCollection=isPublic||role!=='admin' ? db.collection('public_employees') : db.collection('employees');
+ const empUnsub=empCollection.onSnapshot(snapshot=>{
+  const cloud=snapshot.docs.map(doc=>({id:doc.id,...doc.data()}));
+  employees=cloud;
+  localStorage.setItem(STORAGE_EMP,JSON.stringify(employees));
+  renderAll();
+  if(!isPublic&&role==='admin'&&!publicEmployeesSeeded){publicEmployeesSeeded=true;publishPublicEmployees(cloud).catch(err=>console.error('Publish public employees:',err));}
+ },err=>{
+  console.error('Firestore employee listener:',err);
+  const el=document.getElementById('cloudStatus');if(el)el.textContent='Firestore: '+(err.code||err.message||'error');
+ });
+ if(isPublic||role!=='admin')unsubscribePublicEmployees=empUnsub;
+ else unsubscribeEmployees=empUnsub;
+
+ // Request listeners are NEVER started on the public QR form.
+ if(isPublic)return;
+ const applyRequests=(key,snapshot)=>{
+  const incoming=snapshot.docs.map(doc=>({id:doc.id,...doc.data()}));
+  const map=new Map(requests.map(r=>[String(r.id),r]));
+  incoming.forEach(r=>map.set(String(r.id),r));
+  // Replace only the records covered by this query, preserving other query results.
+  const incomingIds=new Set(incoming.map(r=>String(r.id)));
+  requests=requests.filter(r=>!incomingIds.has(String(r.id))).concat(incoming);
+  localStorage.setItem(STORAGE_REQ,JSON.stringify(requests));
+  renderAll();
+ };
+ const listen=(query,label)=>requestUnsubscribers.push(query.onSnapshot(s=>applyRequests(label,s),err=>{
+  console.error('Firestore requests '+label+':',err);
+  const el=document.getElementById('cloudStatus');if(el)el.textContent='Firestore: '+(err.code||err.message||'error');
+ }));
+ if(role==='admin'){
+  listen(db.collection('requests'),'all');
+ }else if(role==='leader'){
+  const depts=Array.isArray(currentProfile.departments)?currentProfile.departments:[];
+  if(depts.length){
+   // Firestore "in" query; departments are limited to 10 values for compatibility.
+   listen(db.collection('requests').where('dept','in',depts.slice(0,10)),'leader-dept');
+  }
+ }else if(role==='hrd'){
+  listen(db.collection('requests').where('status','in',['Pending HRD','Approved']),'hrd-visible');
+ }else if(role==='security'){
+  listen(db.collection('requests').where('status','==','Approved'),'security-approved');
+ }
+}
+function save(){localSave();}
 function toggleSide(){document.getElementById('sidebar').classList.toggle('show')}
 function showPage(id){
  const page=document.getElementById(id);if(!page)return;
@@ -216,12 +277,18 @@ employeeInput.addEventListener('focus',()=>renderEmployeeSuggestions(employeeInp
 employeeInput.addEventListener('blur',()=>setTimeout(()=>document.getElementById('employeeSuggestions').style.display='none',160));
 function clearEmployee(){document.getElementById('employeeInfo').style.display='none';employeeInput.dataset.empId='';employeeInput.value='';document.getElementById('employeeSuggestions').style.display='none'}
 
-document.getElementById('permissionForm').addEventListener('submit',e=>{
+document.getElementById('permissionForm').addEventListener('submit',async e=>{
  e.preventDefault();
  const emp=employees.find(x=>String(x.id)===employeeInput.dataset.empId)||findEmp(employeeInput.value);
  if(!emp){alert('Pilih karyawan dari daftar hasil pencarian terlebih dahulu.');employeeInput.focus();return}
  const req={id:Date.now().toString()+Math.random().toString(36).slice(2,7),name:emp.name,nik:emp.nik,dept:emp.dept,type:document.getElementById('permitType').value,date:document.getElementById('permitDate').value,time:document.getElementById('permitTime').value,reason:document.getElementById('reason').value.trim(),status:'Pending Leader',createdAt:new Date().toISOString()};
- requests.unshift(req);save();renderAll();e.target.reset();clearEmployee();document.getElementById('permitDate').value=today;alert('Pengajuan berhasil dikirim dan menunggu persetujuan Leader.');
+ 
+ if(!firebaseReady){alert('Form tidak dapat mengirim pengajuan karena Firebase belum terhubung.');return;}
+ try{
+  await persistRequest(req,true);
+  requests.unshift(req);save();renderAll();e.target.reset();clearEmployee();document.getElementById('permitDate').value=today;
+  alert('Pengajuan berhasil dikirim dan menunggu persetujuan Leader.');
+ }catch(err){console.error(err);alert('Pengajuan gagal dikirim: '+(err.code||err.message));}
  if(new URLSearchParams(location.search).get('form')==='1')window.scrollTo({top:0,behavior:'smooth'});
 });
 
@@ -231,14 +298,19 @@ function openEmployeeModal(id=null){
  if(id){const e=employees.find(x=>String(x.id)===String(id));if(!e)return;document.getElementById('editId').value=e.id;document.getElementById('empNik').value=e.nik;document.getElementById('empName').value=e.name;document.getElementById('empDept').value=e.dept;document.getElementById('empStatus').value=e.status||'Aktif'}
  empModal.show();
 }
-document.getElementById('employeeForm').addEventListener('submit',e=>{
+document.getElementById('employeeForm').addEventListener('submit',async e=>{
  e.preventDefault();const id=document.getElementById('editId').value,nik=document.getElementById('empNik').value.trim(),name=document.getElementById('empName').value.trim(),dept=document.getElementById('empDept').value.trim(),status=document.getElementById('empStatus').value;
  if(employees.some(x=>String(x.nik)===nik&&String(x.id)!==String(id))){alert('NIK sudah terdaftar.');return}
  if(id){const emp=employees.find(x=>String(x.id)===String(id));if(emp)Object.assign(emp,{nik,name,dept,status})}
  else employees.push({id:Date.now().toString()+Math.random().toString(36).slice(2,7),nik,name,dept,status});
- save();renderAll();empModal.hide();
+ save();try{await persistEmployees()}catch(err){alert('Gagal menyimpan master karyawan: '+err.message);return}renderAll();empModal.hide();
 });
-function deleteEmployee(id){const emp=employees.find(x=>String(x.id)===String(id));if(!emp)return;if(!confirm(`Nonaktifkan karyawan ${emp.name}?`))return;emp.status='Nonaktif';save();renderAll()}
+async function deleteEmployee(id){
+ const emp=employees.find(x=>String(x.id)===String(id));if(!emp)return;
+ if(!confirm(`Nonaktifkan karyawan ${emp.name}?`))return;
+ emp.status='Nonaktif';save();
+ try{await persistEmployees();renderAll()}catch(err){alert('Gagal memperbarui karyawan: '+err.message)}
+}
 function renderEmployees(){
  const tbody=document.getElementById('employeeTable');if(!tbody)return;
  const q=clean(document.getElementById('employeeFilter')?.value).toLowerCase(),dept=document.getElementById('deptFilter')?.value||'';
@@ -252,7 +324,7 @@ function normalize(v){return String(v??'').toLowerCase().trim().replace(/[\s._-]
 function importExcel(input){
  const file=input.files?.[0];if(!file)return;
  const reader=new FileReader();
- reader.onload=ev=>{try{
+ reader.onload=async ev=>{try{
   const wb=XLSX.read(ev.target.result,{type:'array'});let imported=[];
   wb.SheetNames.forEach(sheetName=>{
    const matrix=XLSX.utils.sheet_to_json(wb.Sheets[sheetName],{header:1,defval:''});
@@ -271,24 +343,59 @@ function importExcel(input){
   if(!imported.length){alert('Header tidak ditemukan atau tidak ada data valid. Pastikan kolom NIK, NAME/NAMA dan DEPT/DEPARTMENT.');return}
   const map=new Map(employees.map(e=>[String(e.nik),e]));let added=0,updated=0;
   imported.forEach(row=>{const existing=map.get(String(row.nik));if(existing){Object.assign(existing,{name:row.name,dept:row.dept,status:existing.status||'Aktif'});updated++}else{const emp={id:Date.now().toString()+Math.random().toString(36).slice(2,8),...row,status:'Aktif'};employees.push(emp);map.set(String(emp.nik),emp);added++}});
-  save();renderAll();alert(`Import selesai!\nKaryawan baru: ${added}\nData diperbarui: ${updated}`);
+  save();await persistEmployees();renderAll();alert(`Import selesai!\nKaryawan baru: ${added}\nData diperbarui: ${updated}`);
  }catch(err){console.error(err);alert('Gagal membaca file: '+err.message)}finally{input.value=''}};
  reader.readAsArrayBuffer(file);
 }
 function exportExcel(){if(!employees.length){alert('Belum ada data karyawan.');return}const data=employees.map(e=>({NIK:e.nik,NAME:e.name,DEPT:e.dept,STATUS:e.status||'Aktif'}));const ws=XLSX.utils.json_to_sheet(data);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Employee');XLSX.writeFile(wb,'Master_Employee.xlsx')}
 function statusBadge(s){return `<span class="badge-soft ${s==='Approved'?'approved':s==='Rejected'?'rejected':'pending'}">${escapeHtml(s||'Pending')}</span>`}
 function renderRequests(q=''){
- q=clean(q).toLowerCase();const list=requests.filter(r=>(!currentProfile||currentProfile.role==='admin'||(currentProfile.role==='leader'&&(currentProfile.departments||[]).includes(r.dept))||(isHrgaApprover()&&(currentProfile.departments||[]).includes(r.dept)))&&`${r.name} ${r.nik} ${r.type} ${r.dept}`.toLowerCase().includes(q));
+ q=clean(q).toLowerCase();const list=requests.filter(r=>(!currentProfile||currentProfile.role==='admin'||(currentProfile.role==='leader'&&(currentProfile.departments||[]).includes(r.dept))||(currentProfile.role==='hrd'&&['Pending HRD','Approved'].includes(r.status)))&&`${r.name} ${r.nik} ${r.type} ${r.dept}`.toLowerCase().includes(q));
  document.getElementById('requestTable').innerHTML=list.map(r=>`<tr><td><b>${escapeHtml(r.name)}</b><br><small class="text-secondary">${escapeHtml(r.nik)}</small></td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.time||'-')}</td><td>${statusBadge(r.status)}</td><td><button class="btn btn-sm btn-light" onclick="showDetail('${escapeHtml(r.id)}')"><i class="bi bi-eye"></i></button></td></tr>`).join('')||'<tr><td colspan="7" class="empty">Belum ada pengajuan.</td></tr>';
 }
-function isHrgaApprover(){return !!currentProfile && (currentProfile.role==='hrga' || (currentProfile.role==='leader' && (currentProfile.departments||[]).includes('HRGA')));}
+function isHrdApprover(){return !!currentProfile && currentProfile.role==='hrd';}
 function canApproveDepartment(dept){return !!currentProfile && currentProfile.role==='leader' && (currentProfile.departments||[]).includes(dept);}
 function renderApproval(){
- const list=requests.filter(r=>{if(!currentProfile)return false;if(currentProfile.role==='admin')return ['Pending Leader','Pending HRGA','Pending'].includes(r.status);if(isHrgaApprover())return r.status==='Pending HRGA' || (r.status==='Pending Leader' && canApproveDepartment(r.dept));if(currentProfile.role==='leader')return (r.status==='Pending Leader'||r.status==='Pending')&&canApproveDepartment(r.dept);return false;});
- document.getElementById('approvalTable').innerHTML=list.map(r=>{const stage=(r.status==='Pending HRGA'?'Approval HRGA':'Approval Leader');return `<tr><td><b>${escapeHtml(r.name)}</b><br><small>${escapeHtml(r.nik)}</small></td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)} ${escapeHtml(r.time||'')}</td><td>${escapeHtml(stage)}</td><td>${statusBadge(r.status)}</td><td><button class="btn btn-sm btn-success me-1" onclick="approve('${escapeHtml(r.id)}')">Approve</button><button class="btn btn-sm btn-outline-danger" onclick="reject('${escapeHtml(r.id)}')">Reject</button></td></tr>`}).join('')||'<tr><td colspan="7" class="empty">Tidak ada pengajuan yang menunggu persetujuan Anda.</td></tr>';
+ const list=requests.filter(r=>{
+  if(!currentProfile)return false;
+  if(currentProfile.role==='admin')return ['Pending Leader','Pending HRD','Pending'].includes(r.status);
+  if(currentProfile.role==='hrd')return r.status==='Pending HRD';
+  if(currentProfile.role==='leader')return (r.status==='Pending Leader'||r.status==='Pending')&&canApproveDepartment(r.dept);
+  return false;
+ });
+ document.getElementById('approvalTable').innerHTML=list.map(r=>{
+  const stage=r.status==='Pending HRD'?'Approval HRD':'Approval Leader';
+  return `<tr><td><b>${escapeHtml(r.name)}</b><br><small>${escapeHtml(r.nik)}</small></td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)} ${escapeHtml(r.time||'')}</td><td>${escapeHtml(stage)}</td><td>${statusBadge(r.status)}</td><td><button class="btn btn-sm btn-success me-1" onclick="approve('${escapeHtml(r.id)}')">Approve</button><button class="btn btn-sm btn-outline-danger" onclick="reject('${escapeHtml(r.id)}')">Reject</button></td></tr>`;
+ }).join('')||'<tr><td colspan="7" class="empty">Tidak ada pengajuan yang menunggu persetujuan Anda.</td></tr>';
 }
-function approve(id){const r=requests.find(x=>String(x.id)===String(id));if(!r||!currentProfile)return;const name=currentProfile.name||currentUser.email; if(r.status==='Pending Leader'||r.status==='Pending'){if(currentProfile.role!=='admin'&&!canApproveDepartment(r.dept))return alert('Anda tidak memiliki akses untuk menyetujui departemen ini.');if(!confirm(`Setujui pengajuan ${r.name} sebagai Leader dan teruskan ke HRGA?`))return;r.status='Pending HRGA';r.leaderApprover=name;r.leaderApprovedAt=new Date().toISOString();}else if(r.status==='Pending HRGA'){if(currentProfile.role!=='admin'&&!isHrgaApprover())return alert('Hanya HRGA yang dapat melakukan approval akhir.');if(!confirm(`Setujui pengajuan ${r.name} sebagai approval akhir HRGA?`))return;r.status='Approved';r.hrgaApprover=name;r.hrgaApprovedAt=new Date().toISOString();r.approver=name;r.approvedAt=r.hrgaApprovedAt;}else return;save();renderAll();}
-function reject(id){const r=requests.find(x=>String(x.id)===String(id));if(!r||!currentProfile)return;const leaderStage=r.status==='Pending Leader'||r.status==='Pending';if(leaderStage&&currentProfile.role!=='admin'&&!canApproveDepartment(r.dept))return alert('Anda tidak memiliki akses untuk menolak pengajuan departemen ini.');if(r.status==='Pending HRGA'&&currentProfile.role!=='admin'&&!isHrgaApprover())return alert('Hanya HRGA yang dapat memproses tahap ini.');if(!leaderStage&&r.status!=='Pending HRGA')return;const note=prompt('Masukkan alasan penolakan:');if(note===null)return;if(!note.trim())return alert('Alasan penolakan wajib diisi.');r.status='Rejected';r.rejectNote=note.trim();r.rejectedBy=currentProfile.name||currentUser.email;r.rejectedAt=new Date().toISOString();r.rejectedStage=leaderStage?'Leader':'HRGA';save();renderAll();}
+async function approve(id){
+ const r=requests.find(x=>String(x.id)===String(id));if(!r||!currentProfile)return;
+ const name=currentProfile.name||currentUser?.email||'';
+ const updated={...r};
+ if(r.status==='Pending Leader'||r.status==='Pending'){
+  if(currentProfile.role!=='admin'&&!canApproveDepartment(r.dept))return alert('Anda tidak memiliki akses untuk menyetujui departemen ini.');
+  if(!confirm(`Setujui pengajuan ${r.name} sebagai Leader dan teruskan ke HRD?`))return;
+  updated.status='Pending HRD';updated.leaderApprover=name;updated.leaderApprovedAt=new Date().toISOString();
+ }else if(r.status==='Pending HRD'){
+  if(currentProfile.role!=='admin'&&!isHrdApprover())return alert('Hanya HRD yang dapat melakukan approval terakhir.');
+  if(!confirm(`Setujui pengajuan ${r.name} sebagai approval terakhir HRD?`))return;
+  updated.status='Approved';updated.hrdApprover=name;updated.hrdApprovedAt=new Date().toISOString();updated.approver=name;updated.approvedAt=updated.hrdApprovedAt;
+ }else return;
+ try{await persistRequest(updated,false);Object.assign(r,updated);save();renderAll();}
+ catch(err){console.error(err);alert('Approval gagal disimpan: '+(err.code||err.message));}
+}
+async function reject(id){
+ const r=requests.find(x=>String(x.id)===String(id));if(!r||!currentProfile)return;
+ const leaderStage=r.status==='Pending Leader'||r.status==='Pending';
+ if(leaderStage&&currentProfile.role!=='admin'&&!canApproveDepartment(r.dept))return alert('Anda tidak memiliki akses untuk menolak pengajuan departemen ini.');
+ if(r.status==='Pending HRD'&&currentProfile.role!=='admin'&&!isHrdApprover())return alert('Hanya HRD yang dapat memproses tahap ini.');
+ if(!leaderStage&&r.status!=='Pending HRD')return;
+ const note=prompt('Masukkan alasan penolakan:');if(note===null)return;
+ if(!note.trim())return alert('Alasan penolakan wajib diisi.');
+ const updated={...r,status:'Rejected',rejectNote:note.trim(),rejectedBy:currentProfile.name||currentUser?.email||'',rejectedAt:new Date().toISOString(),rejectedStage:leaderStage?'Leader':'HRD'};
+ try{await persistRequest(updated,false);Object.assign(r,updated);save();renderAll();}
+ catch(err){console.error(err);alert('Penolakan gagal disimpan: '+(err.code||err.message));}
+}
 function renderSecurity(){const date=document.getElementById('securityDate').value,list=requests.filter(r=>r.status==='Approved'&&(!date||r.date===date));document.getElementById('securityTable').innerHTML=list.map(r=>`<tr><td class="fw-semibold">${escapeHtml(r.name)}</td><td>${escapeHtml(r.nik)}</td><td>${escapeHtml(r.dept)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.time||'-')}</td><td><span class="badge-soft approved">Approved</span><br><small class="text-secondary">${escapeHtml(r.approver||'')}</small></td><td><button class="btn btn-sm btn-light" onclick="showDetail('${escapeHtml(r.id)}')"><i class="bi bi-eye"></i></button></td></tr>`).join('')||'<tr><td colspan="8" class="empty">Tidak ada izin approved pada tanggal tersebut.</td></tr>'}
 function showDetail(id){
  const r=requests.find(x=>String(x.id)===String(id));if(!r)return;
@@ -301,7 +408,7 @@ function renderAll(){
  renderEmployees();renderRequests(document.getElementById('requestFilter')?.value||'');renderApproval();renderSecurity();renderReport();
  document.getElementById('statEmployees').textContent=employees.filter(e=>e.status!=='Nonaktif').length;
  document.getElementById('statToday').textContent=requests.filter(r=>r.date===today).length;
- document.getElementById('statPending').textContent=requests.filter(r=>r.status==='Pending Leader'||r.status==='Pending HRGA'||r.status==='Pending').length;
+ document.getElementById('statPending').textContent=requests.filter(r=>r.status==='Pending Leader'||r.status==='Pending HRD'||r.status==='Pending').length;
  document.getElementById('statApproved').textContent=requests.filter(r=>r.status==='Approved').length;
  document.getElementById('recentTable').innerHTML=requests.slice(0,5).map(r=>`<tr><td><b>${escapeHtml(r.name)}</b><br><small>${escapeHtml(r.dept)}</small></td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.date)}</td><td>${statusBadge(r.status)}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Belum ada pengajuan.</td></tr>';
 }
@@ -333,20 +440,20 @@ function hidePortalLogin(){
 }
 function applyPortalRole(){
  const role=currentProfile?.role||'';
- const isAdmin=role==='admin', isSecurity=role==='security', isLeader=role==='leader', isHrga=isHrgaApprover();
+ const isAdmin=role==='admin', isSecurity=role==='security', isLeader=role==='leader', isHrd=role==='hrd';
  document.querySelectorAll('.nav-link').forEach(a=>{
   const page=a.dataset.page;
   let allowed=isAdmin;
-  if(page==='dashboard')allowed=isAdmin||isLeader||isHrga||isSecurity;
-  if(page==='submit')allowed=isAdmin||isLeader||isHrga;
-  if(page==='mine')allowed=isAdmin||isLeader||isHrga;
-  if(page==='approval')allowed=isAdmin||isLeader||isHrga;
+  if(page==='dashboard')allowed=isAdmin||isLeader||isHrd||isSecurity;
+  if(page==='submit')allowed=isAdmin||isLeader||isHrd;
+  if(page==='mine')allowed=isAdmin||isLeader||isHrd;
+  if(page==='approval')allowed=isAdmin||isLeader||isHrd;
   if(page==='security')allowed=isAdmin||isSecurity;
   if(page==='employees'||page==='reports')allowed=isAdmin;
   a.style.display=allowed?'':'none';
  });
  const logout=document.getElementById('portalLogout');if(logout)logout.style.display='';
- if(isSecurity)showPage('security');else if(isLeader||isHrga)showPage('approval');else showPage('dashboard');
+ if(isSecurity)showPage('security');else if(isLeader||isHrd)showPage('approval');else showPage('dashboard');
 }
 async function portalLogout(){try{await auth.signOut();}catch(e){alert('Logout gagal: '+e.message)}}
 document.getElementById('portalLoginForm').addEventListener('submit',async function(e){
@@ -369,7 +476,7 @@ else{
    const profileSnap=await db.collection('users').doc(user.uid).get();
    if(!profileSnap.exists){await auth.signOut();showPortalLogin('Akun berhasil login, tetapi profil Firestore belum dibuat. Buat dokumen users dengan Document ID = UID akun Authentication.');return;}
    currentProfile=profileSnap.data();
-   const allowedRoles=['admin','leader','hrga','security'];
+   const allowedRoles=['admin','leader','hrd','security'];
    if(!allowedRoles.includes(String(currentProfile.role||'').toLowerCase())){await auth.signOut();showPortalLogin('Role akun belum diatur dengan benar. Hubungi IT Admin.');return;}
    currentProfile.role=String(currentProfile.role).toLowerCase();
    if(currentProfile.active===false){await auth.signOut();showPortalLogin('Akun ini dinonaktifkan. Hubungi IT Admin.');return;}
